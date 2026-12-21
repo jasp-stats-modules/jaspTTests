@@ -14,26 +14,16 @@ test_that("Main table results match for one pair * multiple tests", {
   options$effectSizeCi <- TRUE
   options$vovkSellke <- TRUE
   results <- jaspTools::runAnalysis("TTestPairedSamples", "test.csv", options)
-  table <- results[["results"]][["ttest"]][["data"]]
-  jaspTools::expect_equal_tables(table,
-                                 list("TRUE", -11.6121720596087, 1, -1.16121720596087, 99, 0.188325608332799,
-                                      -1.37211873031366, -2.22170938375, 1, 0.191325909773409, "-",
-                                      "Student", "<unicode>", "contNormal", "contGamma", "FALSE",
-                                      199, 1, -0.921188118811881, "", 0.114677177073573, -0.94536640190499,
-                                      -2.1796113893332, 0.999999999999999, "", "", "Wilcoxon", "<unicode>",
-                                      "", "", -7.99754358622852))
+  table <- results[["results"]][["ttest"]]
+  jaspTools::expect_snapshot_table(table, "one-pair-multiple-tests")
 })
 
 test_that("Main table results match for multiple pairs * one test", {
   options <- initTTestOptions("TTestPairedSamples")
   options$pairs <- list(c("contNormal", "contGamma"), c("contNormal", "contcor1"))
   results <- jaspTools::runAnalysis("TTestPairedSamples", "test.csv", options)
-  table <- results[["results"]][["ttest"]][["data"]]
-  jaspTools::expect_equal_tables(table,
-                      list("FALSE", 99, 3.4809614504484e-20, "-", -11.6121720596087, "contNormal",
-	                         "contGamma", "FALSE", 99, 0.0750733655901379, "-", -1.79895113042557,
-	                         "contNormal", "contcor1")
-  )
+  table <- results[["results"]][["ttest"]]
+  jaspTools::expect_snapshot_table(table, "multiple-pairs-one-test")
 })
 
 test_that("Normality table matches", {
@@ -41,10 +31,8 @@ test_that("Normality table matches", {
   options$pairs <- list(c("contNormal", "contGamma"))
   options$normalityTest <- TRUE
   results <- jaspTools::runAnalysis("TTestPairedSamples", "test.csv", options)
-  table <- results[["results"]][["AssumptionChecks"]][["collection"]][["AssumptionChecks_ttestNormalTable"]][["data"]]
-  jaspTools::expect_equal_tables(table,
-                      list(0.969542808533914, 0.0203952735337306, "-", "contNormal", "contGamma")
-  )
+  table <- results[["results"]][["AssumptionChecks"]][["collection"]][["AssumptionChecks_ttestNormalTable"]]
+  jaspTools::expect_snapshot_table(table, "normality")
 })
 
 test_that("Descriptives table matches", {
@@ -52,11 +40,8 @@ test_that("Descriptives table matches", {
   options$pairs <- list(c("contNormal", "contGamma"))
   options$descriptives <- TRUE
   results <- jaspTools::runAnalysis("TTestPairedSamples", "test.csv", options)
-  table <- results[["results"]][["ttestDescriptives"]][["collection"]][["ttestDescriptives_table"]][["data"]]
-  jaspTools::expect_equal_tables(table,
-      list(100, -5.60753128268502, -0.18874858754, 1.05841360919316, 0.105841360919316,
-           "contNormal", 100, 0.753782920490781, 2.03296079621, 1.53241112621044,
-           0.153241112621044, "contGamma"))
+  table <- results[["results"]][["ttestDescriptives"]][["collection"]][["ttestDescriptives_table"]]
+  jaspTools::expect_snapshot_table(table, "descriptives")
 })
 
 test_that("Descriptives plot matches", {
@@ -278,4 +263,40 @@ test_that("Paired plot helpers accept one observed value in a measure", {
   expect_equal(descriptives$data$y[order(descriptives$data$x)], c(12, 14))
   expect_equal(bar$data$dependent, c(12, 14))
   expect_true(all(is.na(bar$data$ciLower) & is.na(bar$data$ciUpper)))
+})
+
+test_that("Paired Wilcoxon with zero differences keeps W, z, and rank-biserial consistent for n < 50", {
+  # On R >= 4.6, stats::wilcox.test() uses Pratt zero-handling for n < 50 (inflating W above
+  # maxw = nd*(nd+1)/2), which produced r_rb = +2.806 (> 1) and atanh(r_rb) = NaN.
+  diffs <- c(rep(0, 14), 1:30)
+  dataset <- data.frame(a = 10 + diffs, b = rep(10, length(diffs)))
+  options <- initTTestOptions("TTestPairedSamples")
+  options$pairs <- list(c("a", "b"))
+  options$student <- FALSE
+  options$wilcoxon <- TRUE
+  options$meanDifference <- TRUE
+  options$meanDifferenceCi <- TRUE
+  options$effectSize <- TRUE
+  options$effectSizeCi <- TRUE
+  results <- jaspTools::runAnalysis("TTestPairedSamples", dataset, options)
+  row <- results[["results"]][["ttest"]][["data"]][[1L]]
+  nd <- 30
+  maxw <- nd * (nd + 1) / 2
+  expectedZ <- (maxw - nd * (nd + 1) / 4) / sqrt(nd * (nd + 1) * (2 * nd + 1) / 24)
+  expect_equal(row[["W"]], maxw)
+  expect_equal(row[["d"]], 1.0, tolerance = 1e-12)
+  expect_equal(row[["zstat"]], expectedZ, tolerance = 1e-10)
+  # Hodges-Lehmann location estimate & CI must also use the non-zero differences (matching R < 4.6)
+  expect_equal(row[["md"]], 15.5, tolerance = 1e-12)
+  expect_equal(row[["lowerCIlocationParameter"]], 12.0, tolerance = 1e-12)
+  expect_equal(row[["upperCIlocationParameter"]], 19.0, tolerance = 1e-12)
+
+  # Mixed-sign differences with zeros: r_rb and its 95% CI must stay strictly finite inside [-1, 1]
+  diffsMixed <- c(rep(0, 12), -5:-1, 1:15)
+  datasetMixed <- data.frame(a = 10 + diffsMixed, b = rep(10, length(diffsMixed)))
+  resultsMixed <- jaspTools::runAnalysis("TTestPairedSamples", datasetMixed, options)
+  rowMixed <- resultsMixed[["results"]][["ttest"]][["data"]][[1L]]
+  expect_true(is.finite(rowMixed[["d"]]) && abs(rowMixed[["d"]]) <= 1)
+  expect_true(is.finite(rowMixed[["lowerCIeffectSize"]]) && rowMixed[["lowerCIeffectSize"]] >= -1)
+  expect_true(is.finite(rowMixed[["upperCIeffectSize"]]) && rowMixed[["upperCIeffectSize"]] <= 1)
 })
